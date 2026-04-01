@@ -244,7 +244,8 @@ export function buildAPIProviderProperties(): Property[] {
     const providerLabel = {
       bedrock: 'AWS Bedrock',
       vertex: 'Google Vertex AI',
-      foundry: 'Microsoft Foundry'
+      foundry: 'Microsoft Foundry',
+      groq: 'Groq'
     }[apiProvider];
     properties.push({
       label: 'API provider',
@@ -318,6 +319,20 @@ export function buildAPIProviderProperties(): Property[] {
     if (isEnvTruthy(process.env.CLAUDE_CODE_SKIP_FOUNDRY_AUTH)) {
       properties.push({
         value: 'Microsoft Foundry auth skipped'
+      });
+    }
+  } else if (apiProvider === 'groq') {
+    const groqBaseUrl = process.env.GROQ_BASE_URL;
+    if (groqBaseUrl) {
+      properties.push({
+        label: 'Groq base URL',
+        value: groqBaseUrl
+      });
+    }
+    if (process.env.GROQ_MODEL) {
+      properties.push({
+        label: 'Groq model',
+        value: process.env.GROQ_MODEL
       });
     }
   }

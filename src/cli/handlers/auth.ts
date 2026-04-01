@@ -26,6 +26,7 @@ import {
   getAuthTokenSource,
   getOauthAccountInfo,
   getSubscriptionType,
+  hasThirdPartyApiKeyAuth,
   isUsing3PServices,
   saveOAuthTokensIfNeeded,
   validateForceLoginOrg,
@@ -240,8 +241,12 @@ export async function authStatus(opts: {
   const oauthAccount = getOauthAccountInfo()
   const subscriptionType = getSubscriptionType()
   const using3P = isUsing3PServices()
+  const hasThirdPartyApiKey = hasThirdPartyApiKeyAuth()
   const loggedIn =
-    hasToken || apiKeySource !== 'none' || hasApiKeyEnvVar || using3P
+    hasToken ||
+    apiKeySource !== 'none' ||
+    hasApiKeyEnvVar ||
+    (using3P && (getAPIProvider() !== 'groq' || hasThirdPartyApiKey))
 
   // Determine auth method
   let authMethod: string = 'none'

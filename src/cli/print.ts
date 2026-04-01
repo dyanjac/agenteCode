@@ -151,6 +151,7 @@ import { createCombinedAbortSignal } from 'src/utils/combinedAbortSignal.js'
 import { generateSessionTitle } from 'src/utils/sessionTitle.js'
 import { buildSideQuestionFallbackParams } from 'src/utils/queryContext.js'
 import { runSideQuestion } from 'src/utils/sideQuestion.js'
+import { runDirectGroqQuery } from 'src/services/api/providers/groq.js'
 import {
   processSessionStartHooks,
   processSetupHooks,
@@ -420,6 +421,27 @@ function toBlocks(v: PromptValue): ContentBlockParam[] {
   return typeof v === 'string' ? [{ type: 'text', text: v }] : v
 }
 
+function canUseDirectGroqPrintBypass(
+  inputPrompt: string | AsyncIterable<string>,
+  options: {
+    outputFormat: string | undefined
+    resume: string | boolean | undefined
+    continue: boolean | undefined
+    sdkUrl: string | undefined
+  },
+): inputPrompt is string {
+  return (
+    getAPIProvider() === 'groq' &&
+    isBareMode() &&
+    options.outputFormat !== 'stream-json' &&
+    !options.resume &&
+    !options.continue &&
+    !options.sdkUrl &&
+    typeof inputPrompt === 'string' &&
+    inputPrompt.trim() !== ''
+  )
+}
+
 /**
  * Join prompt values from multiple queued commands into one. Strings are
  * newline-joined; if any value is a block array, all values are normalized
@@ -498,6 +520,25 @@ export async function runHeadless(
     process.stderr.write(
       `\nStartup time: ${Math.round(process.uptime() * 1000)}ms\n`,
     )
+    // eslint-disable-next-line custom-rules/no-process-exit
+    process.exit(0)
+  }
+
+  if (canUseDirectGroqPrintBypass(inputPrompt, options)) {
+    const systemParts = [
+      options.systemPrompt?.trim(),
+      options.appendSystemPrompt?.trim(),
+    ].filter((part): part is string => !!part)
+    const system =
+      systemParts.length > 0 ? systemParts.join('\n\n') : undefined
+
+    const result = await runDirectGroqQuery({
+      prompt: inputPrompt,
+      system,
+      model: options.userSpecifiedModel || getMainLoopModel(),
+      maxTokens: 1024,
+    })
+    writeToStdout((result || '') + '\n')
     // eslint-disable-next-line custom-rules/no-process-exit
     process.exit(0)
   }

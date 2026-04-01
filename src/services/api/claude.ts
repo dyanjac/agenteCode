@@ -1773,6 +1773,47 @@ async function* queryModel(
   let isFastModeRequest = isFastMode // Keep separate state as it may change if falling back
   let isAdvisorInProgress = false
 
+  if (getAPIProvider() === 'groq') {
+    const result = yield* executeNonStreamingRequest(
+      {
+        model: options.model,
+        fetchOverride: options.fetchOverride,
+        source: options.querySource,
+      },
+      {
+        model: options.model,
+        fallbackModel: options.fallbackModel,
+        thinkingConfig,
+        ...(isFastModeEnabled() && { fastMode: isFastMode }),
+        signal,
+        querySource: options.querySource,
+      },
+      paramsFromContext,
+      (attempt, _startTime, tokens) => {
+        attemptNumber = attempt
+        maxOutputTokens = tokens
+      },
+      params => captureAPIRequest(params, options.querySource),
+    )
+
+    const m: AssistantMessage = {
+      message: {
+        ...result,
+        content: normalizeContentFromAPI(result.content, tools, options.agentId),
+      },
+      requestId: undefined,
+      type: 'assistant',
+      uuid: randomUUID(),
+      timestamp: new Date().toISOString(),
+      ...(advisorModel && {
+        advisorModel,
+      }),
+    }
+    newMessages.push(m)
+    yield m
+    return
+  }
+
   try {
     queryCheckpoint('query_client_creation_start')
     const generator = withRetry(

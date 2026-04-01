@@ -117,6 +117,7 @@ import { logError } from './utils/log.js';
 import { getModelDeprecationWarning } from './utils/model/deprecation.js';
 import { getDefaultMainLoopModel, getUserSpecifiedModelSetting, normalizeModelStringForAPI, parseUserSpecifiedModel } from './utils/model/model.js';
 import { ensureModelStringsInitialized } from './utils/model/modelStrings.js';
+import { getAPIProvider } from './utils/model/providers.js';
 import { PERMISSION_MODES } from './utils/permissions/PermissionMode.js';
 import { checkAndDisableBypassPermissions, getAutoModeEnabledStateIfCached, initializeToolPermissionContext, initialPermissionModeFromCLI, isDefaultPermissionModeAuto, parseToolListFromCLI, removeDangerousPermissions, stripDangerousPermissionsForAutoMode, verifyAutoModeGateAccess } from './utils/permissions/permissionSetup.js';
 import { cleanupOrphanedPluginVersionsInBackground } from './utils/plugins/cacheUtils.js';
@@ -136,6 +137,7 @@ import { logPluginLoadErrors, logPluginsEnabledForSession } from './utils/teleme
 import { logSkillsLoaded } from './utils/telemetry/skillLoadedEvent.js';
 import { generateTempFilePath } from './utils/tempfile.js';
 import { validateUuid } from './utils/uuid.js';
+import { runDirectGroqQuery } from './services/api/providers/groq.js';
 // Plugin startup checks are now handled non-blockingly in REPL.tsx
 
 import { registerMcpAddCommand } from 'src/commands/mcp/addCommand.js';
@@ -2591,6 +2593,29 @@ async function run(): Promise<CommanderCommand> {
       // This includes potentially dangerous environment variables from untrusted sources
       // but print mode is considered trusted (as documented in help text)
       applyConfigEnvironmentVariables();
+
+      if (
+        getAPIProvider() === 'groq' &&
+        isBareMode() &&
+        outputFormat !== 'stream-json' &&
+        !options.resume &&
+        !options.continue &&
+        typeof inputPrompt === 'string' &&
+        inputPrompt.trim() !== ''
+      ) {
+        const systemParts = [systemPrompt?.trim(), appendSystemPrompt?.trim()]
+          .filter((part): part is string => !!part)
+        const system =
+          systemParts.length > 0 ? systemParts.join('\n\n') : undefined
+        const result = await runDirectGroqQuery({
+          prompt: inputPrompt,
+          system,
+          model: effectiveModel || getDefaultMainLoopModel(),
+          maxTokens: 1024,
+        })
+        process.stdout.write((result || '') + '\n')
+        process.exit(0)
+      }
 
       // Initialize telemetry after env vars are applied so OTEL endpoint env vars and
       // otelHeadersHelper (which requires trust to execute) are available.
