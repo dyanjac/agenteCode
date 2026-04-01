@@ -15,11 +15,7 @@ import type {
   SandboxRuntimeConfig,
   SandboxViolationEvent,
 } from '@anthropic-ai/sandbox-runtime'
-import {
-  SandboxManager as BaseSandboxManager,
-  SandboxRuntimeConfigSchema,
-  SandboxViolationStore,
-} from '@anthropic-ai/sandbox-runtime'
+import * as SandboxRuntimeModule from '@anthropic-ai/sandbox-runtime'
 import { rmSync, statSync } from 'fs'
 import { readFile } from 'fs/promises'
 import { memoize } from 'lodash-es'
@@ -57,6 +53,161 @@ import { errorMessage } from '../errors.js'
 import { getClaudeTempDir } from '../permissions/filesystem.js'
 import type { PermissionRuleValue } from '../permissions/PermissionRule.js'
 import { ripgrepCommand } from '../ripgrep.js'
+
+const SANDBOX_RUNTIME_UNAVAILABLE_REASON =
+  '@anthropic-ai/sandbox-runtime is not available in this build'
+
+type SandboxViolationStoreLike = {
+  subscribe(
+    listener: (violations: SandboxViolationEvent[]) => void,
+  ): () => void
+  getTotalCount(): number
+}
+
+class NoopSandboxViolationStore implements SandboxViolationStoreLike {
+  subscribe(
+    listener: (violations: SandboxViolationEvent[]) => void,
+  ): () => void {
+    listener([])
+    return () => {}
+  }
+
+  getTotalCount(): number {
+    return 0
+  }
+}
+
+const SandboxViolationStore =
+  (SandboxRuntimeModule.SandboxViolationStore as
+    | (new () => SandboxViolationStoreLike)
+    | undefined) ?? NoopSandboxViolationStore
+type SandboxViolationStoreInstance = InstanceType<typeof SandboxViolationStore>
+
+const SandboxRuntimeConfigSchema =
+  (SandboxRuntimeModule.SandboxRuntimeConfigSchema as
+    | {
+        parse(value: unknown): SandboxRuntimeConfig
+        safeParse?(value: unknown): { success: boolean; data?: unknown }
+      }
+    | undefined) ?? {
+    parse(value: unknown): SandboxRuntimeConfig {
+      return value as SandboxRuntimeConfig
+    },
+    safeParse(value: unknown) {
+      return { success: true, data: value }
+    },
+  }
+
+const sandboxViolationStore = new SandboxViolationStore()
+
+const BaseSandboxManager =
+  (SandboxRuntimeModule.SandboxManager as
+    | {
+        checkDependencies(config: {
+          command: string
+          args?: string[]
+        }): SandboxDependencyCheck
+        isSupportedPlatform(): boolean
+        wrapWithSandbox(
+          command: string,
+          binShell?: string,
+          customConfig?: Partial<SandboxRuntimeConfig>,
+          abortSignal?: AbortSignal,
+        ): Promise<string>
+        initialize(
+          runtimeConfig: SandboxRuntimeConfig,
+          callback?: SandboxAskCallback,
+        ): Promise<void>
+        updateConfig(config: SandboxRuntimeConfig): void
+        reset(): Promise<void>
+        getFsReadConfig(): FsReadRestrictionConfig
+        getFsWriteConfig(): FsWriteRestrictionConfig
+        getNetworkRestrictionConfig(): NetworkRestrictionConfig
+        getIgnoreViolations(): IgnoreViolationsConfig | undefined
+        getAllowUnixSockets(): string[] | undefined
+        getAllowLocalBinding(): boolean | undefined
+        getEnableWeakerNestedSandbox(): boolean | undefined
+        getProxyPort(): number | undefined
+        getSocksProxyPort(): number | undefined
+        getLinuxHttpSocketPath(): string | undefined
+        getLinuxSocksSocketPath(): string | undefined
+        waitForNetworkInitialization(): Promise<boolean>
+        getSandboxViolationStore(): SandboxViolationStoreLike
+        annotateStderrWithSandboxFailures(
+          command: string,
+          stderr: string,
+        ): string
+        cleanupAfterCommand(): void
+      }
+    | undefined) ?? {
+    checkDependencies(): SandboxDependencyCheck {
+      return {
+        errors: [SANDBOX_RUNTIME_UNAVAILABLE_REASON],
+        warnings: [],
+      }
+    },
+    isSupportedPlatform(): boolean {
+      return false
+    },
+    async wrapWithSandbox(command: string): Promise<string> {
+      return command
+    },
+    async initialize(): Promise<void> {},
+    updateConfig(): void {},
+    async reset(): Promise<void> {},
+    getFsReadConfig(): FsReadRestrictionConfig {
+      return { allowRead: [], denyRead: [] } as FsReadRestrictionConfig
+    },
+    getFsWriteConfig(): FsWriteRestrictionConfig {
+      return {
+        allowWrite: [],
+        denyWrite: [],
+      } as FsWriteRestrictionConfig
+    },
+    getNetworkRestrictionConfig(): NetworkRestrictionConfig {
+      return {
+        allowedDomains: [],
+        deniedDomains: [],
+      } as NetworkRestrictionConfig
+    },
+    getIgnoreViolations(): IgnoreViolationsConfig | undefined {
+      return undefined
+    },
+    getAllowUnixSockets(): string[] | undefined {
+      return undefined
+    },
+    getAllowLocalBinding(): boolean | undefined {
+      return undefined
+    },
+    getEnableWeakerNestedSandbox(): boolean | undefined {
+      return undefined
+    },
+    getProxyPort(): number | undefined {
+      return undefined
+    },
+    getSocksProxyPort(): number | undefined {
+      return undefined
+    },
+    getLinuxHttpSocketPath(): string | undefined {
+      return undefined
+    },
+    getLinuxSocksSocketPath(): string | undefined {
+      return undefined
+    },
+    async waitForNetworkInitialization(): Promise<boolean> {
+      return false
+    },
+    getSandboxViolationStore(): SandboxViolationStoreLike {
+      return sandboxViolationStore
+    },
+    annotateStderrWithSandboxFailures(
+      _command: string,
+      stderr: string,
+    ): string {
+      return stderr
+    },
+    cleanupAfterCommand(): void {},
+  }
 
 // Local copies to avoid circular dependency
 // (permissions.ts imports SandboxManager, bashPermissions.ts imports permissions.ts)
@@ -914,7 +1065,7 @@ export interface ISandboxManager {
     abortSignal?: AbortSignal,
   ): Promise<string>
   cleanupAfterCommand(): void
-  getSandboxViolationStore(): SandboxViolationStore
+  getSandboxViolationStore(): SandboxViolationStoreInstance
   annotateStderrWithSandboxFailures(command: string, stderr: string): string
   getLinuxGlobPatternWarnings(): string[]
   refreshConfig(): void

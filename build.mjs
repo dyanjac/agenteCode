@@ -23,6 +23,33 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const pkg = JSON.parse(readFileSync(join(__dirname, 'package.json'), 'utf-8'));
 const DIST = join(__dirname, 'dist');
 
+const PACKAGE_SHIMS = {
+  '@ant/claude-for-chrome-mcp': `// Runtime stub — internal package not available in external builds
+export const BROWSER_TOOLS = [];
+export function createClaudeForChromeMcpServer() {
+  return {
+    async connect() {},
+  };
+}
+export default null;
+`,
+  'color-diff-napi': `// Runtime stub — internal package not available in external builds
+export class ColorDiff {
+  constructor() {}
+  diff() {
+    return [];
+  }
+}
+export class ColorFile {
+  constructor() {}
+}
+export function getSyntaxTheme() {
+  return null;
+}
+export default null;
+`,
+};
+
 console.log(`\n  Building Claude Code v${pkg.version}\n`);
 
 // ── Step 0: Clean previous build ────────────────────────────────────────
@@ -49,10 +76,22 @@ function walkDir(dir, exts) {
   return results;
 }
 
+function toPosixPath(p) {
+  return p.replace(/\\/g, '/');
+}
+
+function escapeForTemplateLiteral(text) {
+  return text
+    .replace(/\\/g, '\\\\')
+    .replace(/`/g, '\\`')
+    .replace(/\$\{/g, '\\${');
+}
+
 const srcDir = join(__dirname, 'src');
 const vendorDir = join(__dirname, 'vendor');
-const srcFiles = walkDir(srcDir, ['.ts', '.tsx']);
-const vendorFiles = existsSync(vendorDir) ? walkDir(vendorDir, ['.ts', '.tsx']) : [];
+const sourceExts = ['.ts', '.tsx', '.js', '.jsx', '.mjs'];
+const srcFiles = walkDir(srcDir, sourceExts);
+const vendorFiles = existsSync(vendorDir) ? walkDir(vendorDir, sourceExts) : [];
 const allFiles = [...srcFiles, ...vendorFiles];
 
 console.log(`  ✓ Found ${srcFiles.length} source files + ${vendorFiles.length} vendor files`);
@@ -91,7 +130,7 @@ try {
 // ── Step 3: Post-process — replace bun:bundle and bun:ffi imports ───────
 console.log('  ⏳ Patching bun:bundle / bun:ffi imports...');
 
-const BUN_BUNDLE_SHIM = `const feature = (name) => false;`;
+const BUN_BUNDLE_SHIM = `function feature(name) { return false; }`;
 const BUN_FFI_SHIM = `const dlopen = () => { throw new Error("bun:ffi not available"); };
 const ptr = () => 0;
 const toBuffer = () => Buffer.alloc(0);
@@ -158,6 +197,7 @@ for (const f of distJsFiles) {
       let rel = relative(fileDirRelToSrc, targetFromSrc);
       // Ensure it starts with ./ or ../
       if (!rel.startsWith('.')) rel = './' + rel;
+      rel = toPosixPath(rel);
       return prefix + rel + suffix;
     }
   );
@@ -169,6 +209,7 @@ for (const f of distJsFiles) {
       const targetFromSrc = importPath;
       let rel = relative(fileDirRelToSrc, targetFromSrc);
       if (!rel.startsWith('.')) rel = './' + rel;
+      rel = toPosixPath(rel);
       return prefix + rel + suffix;
     }
   );
@@ -192,6 +233,24 @@ for (const f of distJsFiles) {
   }
 }
 if (jsxFixCount > 0) console.log(`  ✓ Fixed .jsx → .js in ${jsxFixCount} files`);
+
+// ── Step 3c1: Rewrite text asset imports to generated JS wrappers ───────
+// Bun can inline .md/.txt imports as strings; external Node builds cannot.
+// We rewrite those imports to point at sibling wrapper modules generated later.
+let textAssetImportFixCount = 0;
+for (const f of distJsFiles) {
+  let code = readFileSync(f, 'utf-8');
+  const updated = code
+    .replace(/(from\s+["'][^"']+\.md)(["'])/g, '$1.js$2')
+    .replace(/(from\s+["'][^"']+\.txt)(["'])/g, '$1.js$2')
+    .replace(/(import\s*\(\s*["'][^"']+\.md)(["']\s*\))/g, '$1.js$2')
+    .replace(/(import\s*\(\s*["'][^"']+\.txt)(["']\s*\))/g, '$1.js$2');
+  if (updated !== code) {
+    writeFileSync(f, updated);
+    textAssetImportFixCount++;
+  }
+}
+if (textAssetImportFixCount > 0) console.log(`  ✓ Rewrote .md/.txt imports in ${textAssetImportFixCount} files`);
 
 // ── Step 3c2: Strip .d.ts imports (type-only, not valid at runtime) ─────
 let dtsStripCount = 0;
@@ -223,7 +282,11 @@ for (const f of distJsFiles) {
     if (!existsSync(resolved)) {
       mkdirSync(dirname(resolved), { recursive: true });
       if (resolved.endsWith('.js')) {
-        writeFileSync(resolved, '// Auto-generated empty stub for missing internal module\nexport default null;\n');
+        const jsStubSource =
+          resolved.endsWith('.md.js') || resolved.endsWith('.txt.js')
+            ? '// Auto-generated empty text asset stub\nexport default "";\n'
+            : '// Auto-generated empty stub for missing internal module\nexport default null;\n';
+        writeFileSync(resolved, jsStubSource);
         stubCount++;
       } else if (resolved.endsWith('.md')) {
         writeFileSync(resolved, '');
@@ -268,18 +331,33 @@ for (const pkg of internalPackages) {
   }
 
   const pkgDir = join(__dirname, 'node_modules', pkgName);
+  const pkgJsonPath = join(pkgDir, 'package.json');
+  const pkgIndexPath = join(pkgDir, 'index.js');
+  const shimSource = PACKAGE_SHIMS[pkgName] || '// Runtime stub — internal package not available in external builds\nexport default null;\n';
+  let shouldWriteShim = false;
+
   if (!existsSync(pkgDir)) {
     mkdirSync(pkgDir, { recursive: true });
-    writeFileSync(join(pkgDir, 'package.json'), JSON.stringify({
+    writeFileSync(pkgJsonPath, JSON.stringify({
       name: pkgName,
       version: '0.0.0-stub',
       type: 'module',
       main: 'index.js',
       exports: { '.': './index.js', './*': './*.js' },
     }, null, 2));
-    writeFileSync(join(pkgDir, 'index.js'),
-      '// Runtime stub — internal package not available in external builds\nexport default null;\n');
+    shouldWriteShim = true;
     shimCount++;
+  } else if (existsSync(pkgJsonPath)) {
+    try {
+      const installedPkg = JSON.parse(readFileSync(pkgJsonPath, 'utf-8'));
+      shouldWriteShim = installedPkg.version === '0.0.0-stub';
+    } catch {
+      shouldWriteShim = false;
+    }
+  }
+
+  if (shouldWriteShim) {
+    writeFileSync(pkgIndexPath, shimSource);
   }
 
   // Create subpath file if needed
@@ -301,6 +379,15 @@ for (const f of assetFiles) {
   const dest = join(DIST, rel);
   mkdirSync(dirname(dest), { recursive: true });
   cpSync(f, dest);
+
+  // Generate ESM wrappers for text assets imported by TS source.
+  if (f.endsWith('.md') || f.endsWith('.txt')) {
+    const content = readFileSync(f, 'utf-8');
+    writeFileSync(
+      dest + '.js',
+      `const content = \`${escapeForTemplateLiteral(content)}\`;\nexport default content;\n`,
+    );
+  }
 }
 if (assetFiles.length > 0) {
   console.log(`  ✓ Copied ${assetFiles.length} asset files`);

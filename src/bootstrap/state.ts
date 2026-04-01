@@ -1689,6 +1689,14 @@ export function setHasDevChannels(value: boolean): void {
   STATE.hasDevChannels = value
 }
 
+export function isReplBridgeActive(): boolean {
+  return (STATE as State & { replBridgeActive?: boolean }).replBridgeActive === true
+}
+
+export function setReplBridgeActive(value: boolean): void {
+  ;(STATE as State & { replBridgeActive?: boolean }).replBridgeActive = value
+}
+
 export function getPromptCache1hAllowlist(): string[] | null {
   return STATE.promptCache1hAllowlist
 }

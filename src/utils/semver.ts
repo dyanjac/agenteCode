@@ -6,11 +6,13 @@
  * The npm semver fallback always uses { loose: true }.
  */
 
+import { createRequire } from 'module'
+
 let _npmSemver: typeof import('semver') | undefined
+const require = createRequire(import.meta.url)
 
 function getNpmSemver(): typeof import('semver') {
   if (!_npmSemver) {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
     _npmSemver = require('semver') as typeof import('semver')
   }
   return _npmSemver
